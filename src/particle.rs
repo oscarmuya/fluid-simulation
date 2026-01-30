@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 const GRAVITY: f64 = 400.0;
 const COLLISION_DAMPING: f64 = 0.9;
 const VELOCITY: f64 = 0.0;
@@ -13,6 +15,7 @@ pub struct Particle {
     pub mass: f64,
     pub density: f64,
     pub pressure: f64,
+    pub id: usize,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -22,7 +25,7 @@ pub struct Vec2 {
 }
 
 impl Particle {
-    pub fn new(radius: u32, position: Vec2) -> Self {
+    pub fn new(id: usize, radius: u32, position: Vec2) -> Self {
         Self {
             radius,
             color: [0, 119, 190, 255],
@@ -35,6 +38,7 @@ impl Particle {
             pressure: 0.0,
             density: 0.0,
             force: Vec2 { x: 0.0, y: 0.0 },
+            id,
         }
     }
 
@@ -89,6 +93,24 @@ impl Particle {
                 x -= 1;
                 err += 2 * (y as i32 - x as i32) + 1;
             }
+        }
+    }
+
+    pub fn find_neighbors<'a>(
+        &'a self,
+        grid: &'a HashMap<(i32, i32), Vec<Particle>>,
+        cell_size: f64,
+    ) -> Vec<&'a Particle> {
+        let cell_x = (self.position.x / cell_size) as i32;
+        let cell_y = (self.position.y / cell_size) as i32;
+
+        if let Some(cell_particles) = grid.get(&(cell_x, cell_y)) {
+            cell_particles
+                .iter()
+                .filter(|other| !std::ptr::eq(*other, self))
+                .collect()
+        } else {
+            Vec::new()
         }
     }
 }

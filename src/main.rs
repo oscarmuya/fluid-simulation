@@ -1,4 +1,5 @@
 use pixels::{Pixels, SurfaceTexture};
+use std::collections::HashMap;
 use std::f64;
 use std::sync::Arc;
 use winit::application::ApplicationHandler;
@@ -8,16 +9,18 @@ use winit::window::{Window, WindowId};
 mod particle;
 mod physics;
 mod pool;
+mod simulation;
 use std::time::Instant;
 
+use crate::particle::Particle;
 use crate::physics::{distance_between_points, gradient_of_spiky_kernel, poly6_smoothing_kernel};
 
 const SIMULATION_RATE: f64 = 60.0;
 const SIMULATION_DT: f64 = 1.0 / SIMULATION_RATE;
-const RADIUS: u32 = 5;
+const RADIUS: u32 = 3;
 const SPACING: u32 = 1;
-const GRID_WIDTH: u32 = 20;
-const GRID_HEIGHT: u32 = 20;
+const GRID_WIDTH: u32 = 70;
+const GRID_HEIGHT: u32 = 70;
 
 const PIXELS_PER_METER: f64 = 20.0;
 
@@ -26,7 +29,7 @@ const WINDOW_HEIGHT: u32 = 700;
 
 const SMOOTHING_RADIUS_H: f64 = 5.0;
 const GAS_CONSTANT_K: f64 = 10.0;
-const REST_DENSITY: f64 = 0.4;
+const REST_DENSITY: f64 = 0.3;
 
 struct App {
     window: Option<Arc<Window>>,
@@ -78,9 +81,9 @@ impl ApplicationHandler for App {
         self.pixels = Some(pixels);
         self.pool.generate_grid();
 
-        for coord in &self.pool.grid {
+        for (id, coord) in self.pool.grid.iter().enumerate() {
             self.particles
-                .push(particle::Particle::new(self.pool.radius, *coord));
+                .push(particle::Particle::new(id, self.pool.radius, *coord));
         }
     }
 
@@ -126,16 +129,33 @@ impl ApplicationHandler for App {
                     while self.accumulator >= SIMULATION_DT {
                         self.accumulator -= SIMULATION_DT;
 
+                        let mut spatial_hash: HashMap<(i32, i32), Vec<Particle>> = HashMap::new();
+                        let hash_cell_size = ((RADIUS * 2 + SPACING * 2) * 4) as f64;
+                        for particle in &self.particles {
+                            let cell = (
+                                (particle.position.x / hash_cell_size).floor() as i32,
+                                (particle.position.y / hash_cell_size).floor() as i32,
+                            );
+
+                            spatial_hash
+                                .entry(cell)
+                                .or_insert_with(Vec::new)
+                                .push(*particle);
+                        }
+
                         // calxulate density and pressure of each particle
                         for i in 0..self.particles.len() {
                             let particle_i = &self.particles[i];
                             let mut density_i = 0.0;
+                            let cell = (
+                                (particle_i.position.x / hash_cell_size).floor() as i32,
+                                (particle_i.position.y / hash_cell_size).floor() as i32,
+                            );
 
-                            for j in 0..self.particles.len() {
-                                let particle_j = &self.particles[j];
-                                if i == j {
-                                    continue;
-                                }
+                            let neighbors =
+                                particle_i.find_neighbors(&spatial_hash, hash_cell_size);
+
+                            for particle_j in neighbors {
                                 let r = distance_between_points(
                                     particle_i.position,
                                     particle_j.position,
@@ -153,6 +173,16 @@ impl ApplicationHandler for App {
 
                             let particle = &mut self.particles[i];
 
+                            if let Some(items) = spatial_hash.get_mut(&cell) {
+                                for item in items {
+                                    if item.id == particle.id {
+                                        item.density = density_i;
+                                        item.pressure = pressure_i;
+
+                                        break;
+                                    }
+                                }
+                            }
                             particle.density = density_i;
                             particle.pressure = pressure_i;
                         }
@@ -160,15 +190,11 @@ impl ApplicationHandler for App {
                         // calculate force pressure
                         for i in 0..self.particles.len() {
                             let mut f_pressure = (0.0, 0.0);
+                            let particle_i = &self.particles[i];
+                            let neighbors =
+                                particle_i.find_neighbors(&spatial_hash, hash_cell_size);
 
-                            for j in 0..self.particles.len() {
-                                if i == j {
-                                    continue;
-                                }
-
-                                let particle_i = &self.particles[i];
-                                let particle_j = &self.particles[j];
-
+                            for particle_j in neighbors {
                                 let distance = distance_between_points(
                                     particle_i.position,
                                     particle_j.position,
